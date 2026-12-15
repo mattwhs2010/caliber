@@ -1,0 +1,30 @@
+[package]
+name = "caliber"
+version = "0.1.0"
+edition = "2021"
+description = "A lightweight, privacy-focused native text editor (Caliber)."
+license = "MIT"
+
+[dependencies]
+eframe = "0.31"
+rfd = "0.15"
+ropey = "1.6"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+thiserror = "2"
+
+# Only used to turn off winit's default macOS menu (see main.rs).
+# Must stay on the same version eframe uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { version = "0.30", default-features = false }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true
+codegen-units = 1
+panic = "abort"
+
+[lints.rust]
+unsafe_code = "forbid"
+

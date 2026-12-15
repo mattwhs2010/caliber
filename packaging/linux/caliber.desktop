@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Caliber
+GenericName=Text Editor
+Comment=Lightweight, privacy-focused text editor
+Exec="@BIN@" %f
+Icon=accessories-text-editor
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;
+StartupWMClass=caliber

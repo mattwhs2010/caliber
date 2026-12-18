@@ -5,6 +5,7 @@ A small, native, privacy-focused text editor written in Rust with [egui](https:/
 ## Features
 
 - Plain-text editing with word wrap, undo/redo (Ctrl+Z / Ctrl+Y), and copy/paste
+- Find and replace with match highlighting, match case, whole word, and regular expressions (`$1` / `${name}` groups and `\n` / `\t` in regex replacements); Replace All is a single undo step
 - New / Open / Save / Save As with native file dialogs
 - Tabbed documents
 - Unsaved-changes prompts when closing/switching/quitting
@@ -24,6 +25,11 @@ A small, native, privacy-focused text editor written in Rust with [egui](https:/
 | Ctrl+Shift+S   | Save As       |
 | Ctrl+W         | Close tab     |
 | Ctrl+Z / Ctrl+Y| Undo / Redo   |
+| Ctrl+F         | Find          |
+| Ctrl+H         | Replace (Cmd+Option+F on macOS) |
+| F3 / Shift+F3  | Next / previous match (Cmd+G / Cmd+Shift+G on macOS) |
+| Enter / Shift+Enter | Next / previous match, in the find field |
+| Esc            | Close the find bar |
 | Ctrl++ / Ctrl+-| Zoom in/out   |
 | Ctrl+Q         | Quit (macOS and Linux) |
 

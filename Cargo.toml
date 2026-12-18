@@ -12,6 +12,7 @@ ropey = "1.6"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 thiserror = "2"
+regex = "1"
 
 # Only used to turn off winit's default macOS menu (see main.rs).
 # Must stay on the same version eframe uses.

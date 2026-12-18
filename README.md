@@ -2,6 +2,59 @@
 
 A small, native, privacy-focused text editor written in Rust with [egui](https://github.com/emilk/egui).
 
+## Download
+
+Get the latest version from the **[Releases page](https://github.com/mattwhs2010/caliber/releases/latest)**. Under **Assets**, pick the file for your computer:
+
+| System | File |
+| ------ | ---- |
+| Windows 10/11 (64-bit) | `caliber-windows-x86_64.zip` |
+| macOS 11 or later (Apple Silicon and Intel) | `Caliber-macos-universal.zip` |
+| Linux, most PCs | `caliber-linux-x86_64.tar.gz` |
+| Linux on ARM (Raspberry Pi 4/5, ARM laptops) | `caliber-linux-aarch64.tar.gz` |
+
+Caliber is free and has no installer wizard, account or ads.
+
+### Windows
+
+1. Download `caliber-windows-x86_64.zip`.
+2. Right-click the zip, choose **Extract All...**, and pick a folder to keep it in (for example `Documents\Caliber`).
+3. Open the folder and double-click `caliber.exe`.
+4. The first time, Windows may show **"Windows protected your PC"**, because the app is new and not code-signed. Click **More info**, then **Run anyway**.
+
+Optional:
+- **Start menu / taskbar:** right-click `caliber.exe` and choose **Pin to Start** or **Show more options > Pin to taskbar**.
+- **Open text files with Caliber:** right-click any `.txt` file, choose **Open with > Choose another app**, then **Choose an app on your PC** and select `caliber.exe`. Tick **Always** to make it the default.
+
+### macOS
+
+1. Download `Caliber-macos-universal.zip`. Safari unzips it for you; otherwise double-click the zip.
+2. Drag **Caliber.app** into your **Applications** folder.
+3. Open Caliber. Because it is not signed with an Apple Developer ID, macOS blocks it the first time with a message that it "cannot be verified".
+4. Open **System Settings > Privacy & Security**, scroll down to the message about Caliber, and click **Open Anyway**, then confirm. After this it opens normally.
+
+### Linux
+
+1. Download the `.tar.gz` for your machine (`x86_64` for most PCs; run `uname -m` if you are not sure).
+2. In a terminal, unpack it and run the installer:
+
+   ```bash
+   cd ~/Downloads
+   tar -xzf caliber-linux-x86_64.tar.gz
+   cd caliber-linux-x86_64
+   sh install.sh
+   ```
+
+   This installs Caliber for your user into `~/.local` and adds it to your application menu. To install for all users instead: `sudo env PREFIX=/usr/local sh install.sh`.
+3. Launch **Caliber** from your application menu, or run `caliber` in a terminal (make sure `~/.local/bin` is on your `PATH`).
+
+Requires an X11 or Wayland desktop with OpenGL. File dialogs use the XDG desktop portal, which most desktops include; otherwise install `zenity`.
+
+### Updating and uninstalling
+
+- **Update:** download the new release and replace the old files (Windows: the `caliber.exe` folder; macOS: `Caliber.app`; Linux: run the new `install.sh`). Your settings are kept.
+- **Uninstall:** delete the folder or app. On Linux, remove `~/.local/bin/caliber` and `~/.local/share/applications/caliber.desktop`. Settings live in the config folder listed under [Configuration](#configuration).
+
 ## Features
 
 - Plain-text editing with word wrap, undo/redo (Ctrl+Z / Ctrl+Y), and copy/paste
@@ -54,14 +107,15 @@ sh build.sh          # build only
 
 The executable is produced at `target/release/caliber` (or `target\release\caliber.exe` on Windows).
 
-## Packages for macOS and Linux
+## Building release packages
 
-Run `sh package.sh` on the system you are packaging for. Output goes to `dist/`:
+Run `sh package.sh` on the system you are packaging for (on Windows, from Git Bash). Output goes to `dist/`:
 
+- **Windows**: `caliber-windows-x86_64.zip`, containing `caliber.exe`.
 - **macOS**: `Caliber-macos-<arch>.zip`, containing `Caliber.app`. Set `UNIVERSAL=1` for one app that runs on both Apple Silicon and Intel (needs rustup).
 - **Linux**: `caliber-linux-<arch>.tar.gz`. Unpack it and run `sh install.sh` to install to `~/.local` with an application menu entry, or `sudo env PREFIX=/usr/local sh install.sh` for all users.
 
-The GitHub Actions workflow in `.github/workflows/build.yml` tests and packages both systems on every push. Pushing a tag such as `v0.1.0` also publishes the packages as a GitHub release.
+The GitHub Actions workflow in `.github/workflows/build.yml` tests and packages all three systems on every push. Pushing a tag such as `v0.1.0` also publishes the packages as a GitHub release.
 
 **Opening the macOS app:** it is not signed with an Apple Developer ID, so macOS blocks a downloaded copy the first time. After trying to open it, go to System Settings > Privacy & Security and choose Open Anyway.
 

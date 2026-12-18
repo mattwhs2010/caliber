@@ -21,15 +21,21 @@ jobs:
             name: linux-x86_64
           - os: ubuntu-22.04-arm
             name: linux-aarch64
+          - os: windows-latest
+            name: windows-x86_64
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        # Git Bash on Windows, so package.sh runs everywhere.
+        shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --locked
       - run: sh package.sh
         env:
           UNIVERSAL: "1"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: caliber-${{ matrix.name }}
           path: |
@@ -44,7 +50,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: dist
           merge-multiple: true

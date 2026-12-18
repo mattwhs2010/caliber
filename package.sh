@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# Builds a distributable package for the current system (macOS or Linux) in dist/.
+# Builds a distributable package for the current system (macOS, Linux or Windows) in dist/.
+# On Windows, run it from Git Bash.
 set -eu
 cd -- "$(dirname -- "$0")"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
@@ -37,12 +38,22 @@ case "$(uname -s)" in
     rm -rf "dist/$NAME"
     mkdir -p "dist/$NAME"
     install -m 755 "$TARGET_DIR/release/caliber" packaging/linux/install.sh "dist/$NAME/"
-    install -m 644 packaging/linux/caliber.desktop README.md "dist/$NAME/"
+    install -m 644 packaging/linux/caliber.desktop README.md LICENSE "dist/$NAME/"
     OUT="dist/$NAME.tar.gz"
     tar -C dist -czf "$OUT" "$NAME"
     ;;
+  MINGW*|MSYS*|CYGWIN*)
+    cargo build --release --locked
+    NAME="caliber-windows-x86_64"
+    rm -rf "dist/$NAME"
+    mkdir -p "dist/$NAME"
+    cp "$TARGET_DIR/release/caliber.exe" README.md LICENSE "dist/$NAME/"
+    OUT="dist/$NAME.zip"
+    rm -f "$OUT"
+    powershell -NoProfile -Command "Compress-Archive -Path 'dist/$NAME' -DestinationPath '$OUT'"
+    ;;
   *)
-    echo "package.sh supports macOS and Linux only." >&2
+    echo "package.sh supports macOS, Linux and Windows (Git Bash) only." >&2
     exit 1
     ;;
 esac

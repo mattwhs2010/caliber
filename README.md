@@ -2,9 +2,27 @@
 
 A small, native, privacy-focused text editor written in Rust with [egui](https://github.com/emilk/egui).
 
-## Download
+## Install
 
-Get the latest version from the **[Releases page](https://github.com/mattwhs2010/caliber/releases/latest)**. Under **Assets**, pick the file for your computer:
+Copy one line and paste it into a terminal. It downloads the latest release and installs it. No administrator rights are needed, and running it again updates Caliber.
+
+**Windows**: open **PowerShell** (press Start, type `powershell`, press Enter) and run:
+
+```powershell
+irm https://raw.githubusercontent.com/mattwhs2010/caliber/master/install.ps1 | iex
+```
+
+**macOS and Linux**: open **Terminal** and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mattwhs2010/caliber/master/install.sh | sh
+```
+
+Then open **Caliber** from the Start menu, Launchpad or your application menu, or type `caliber` in a new terminal. You can read [install.ps1](install.ps1) and [install.sh](install.sh) before running them.
+
+## Download manually
+
+If you'd rather not use a terminal, get the latest version from the **[Releases page](https://github.com/mattwhs2010/caliber/releases/latest)**. Under **Assets**, pick the file for your computer:
 
 | System | File |
 | ------ | ---- |
@@ -52,8 +70,13 @@ Requires an X11 or Wayland desktop with OpenGL. File dialogs use the XDG desktop
 
 ### Updating and uninstalling
 
-- **Update:** download the new release and replace the old files (Windows: the `caliber.exe` folder; macOS: `Caliber.app`; Linux: run the new `install.sh`). Your settings are kept.
-- **Uninstall:** delete the folder or app. On Linux, remove `~/.local/bin/caliber` and `~/.local/share/applications/caliber.desktop`. Settings live in the config folder listed under [Configuration](#configuration).
+- **Update:** run the install command again, or download the new release and replace the old files. Your settings are kept.
+- **Uninstall:**
+  - Windows: delete `%LOCALAPPDATA%\Programs\Caliber` and the **Caliber** Start menu shortcut, and remove that folder from your user `Path` (Settings > System > About > Advanced system settings > Environment Variables). If you downloaded it manually, delete the folder you extracted.
+  - macOS: drag **Caliber.app** to the Trash and delete `~/.local/bin/caliber`.
+  - Linux: delete `~/.local/bin/caliber` and `~/.local/share/applications/caliber.desktop`.
+
+  Settings live in the config folder listed under [Configuration](#configuration).
 
 ## Features
 

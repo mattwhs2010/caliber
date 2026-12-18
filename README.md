@@ -86,3 +86,7 @@ Settings are stored locally:
 ## Privacy
 
 Caliber runs offline. It has no telemetry, analytics, accounts, cloud sync, or background network requests. Document contents are not written to logs.
+
+## License
+
+Caliber is free and open source under the [MIT License](LICENSE).

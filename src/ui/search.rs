@@ -1,6 +1,5 @@
 //! The find and replace bar, and the match list it keeps for the active document.
 
-use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use eframe::egui;
@@ -52,14 +51,9 @@ struct Compiled {
 }
 
 struct MatchCache {
-    text_hash: u64,
+    /// The document revision the matches were found in.
+    key: u64,
     matches: Vec<Range<usize>>,
-}
-
-fn hash_text(text: &str) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
-    h.finish()
 }
 
 impl FindState {
@@ -108,7 +102,9 @@ impl FindState {
 
     /// The matches in `text`, recomputed only when the text or the search changes.
     /// Empty while the bar is closed.
-    pub fn matches(&mut self, text: &str) -> &[Range<usize>] {
+    /// `key` must change whenever the text does (the document revision), so the
+    /// search runs once per change, not once per frame.
+    pub fn matches(&mut self, key: u64, text: &str) -> &[Range<usize>] {
         if !self.open {
             return &[];
         }
@@ -116,10 +112,9 @@ impl FindState {
             Some(Ok(q)) => q.clone(),
             _ => return &[],
         };
-        let text_hash = hash_text(text);
-        if self.cache.as_ref().is_none_or(|c| c.text_hash != text_hash) {
+        if self.cache.as_ref().is_none_or(|c| c.key != key) {
             self.cache = Some(MatchCache {
-                text_hash,
+                key,
                 matches: query.find_all(text),
             });
         }
@@ -134,10 +129,26 @@ impl FindState {
             .ok()
     }
 
-    /// Draws the bar. `text` is the active document's editor text.
+    /// The matches in `text` and the index of the current one.
+    pub fn matches_and_current(
+        &mut self,
+        key: u64,
+        text: &str,
+    ) -> (&[Range<usize>], Option<usize>) {
+        self.matches(key, text);
+        let current = self
+            .cache
+            .as_ref()
+            .and_then(|c| self.current_index(&c.matches));
+        let matches = self.cache.as_ref().map_or(&[][..], |c| &c.matches[..]);
+        (if self.open { matches } else { &[] }, current)
+    }
+
+    /// Draws the bar. `text` is the active document's text at revision `key`.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
+        key: u64,
         text: &str,
         replace_label: &str,
     ) -> Option<FindCommand> {
@@ -181,7 +192,7 @@ impl FindState {
             }
 
             // Summary is computed after a possible edit to the query, so it is current.
-            self.summary_label(ui, text);
+            self.summary_label(ui, key, text);
 
             if ui.small_button("Prev").on_hover_text("Previous match (Shift+F3, Shift+Enter)").clicked() {
                 command = Some(FindCommand::Previous);
@@ -226,7 +237,7 @@ impl FindState {
         command
     }
 
-    fn summary_label(&mut self, ui: &mut egui::Ui, text: &str) {
+    fn summary_label(&mut self, ui: &mut egui::Ui, key: u64, text: &str) {
         let error = match self.query() {
             None => {
                 ui.weak("No results");
@@ -239,13 +250,14 @@ impl FindState {
             ui.colored_label(ui.visuals().error_fg_color, e);
             return;
         }
-        let matches = self.matches(text).to_vec();
-        let total = if matches.len() >= MAX_MATCHES {
+        let (matches, current) = self.matches_and_current(key, text);
+        let count = matches.len();
+        let total = if count >= MAX_MATCHES {
             format!("{MAX_MATCHES}+")
         } else {
-            matches.len().to_string()
+            count.to_string()
         };
-        match (matches.is_empty(), self.current_index(&matches)) {
+        match (count == 0, current) {
             (true, _) => {
                 ui.colored_label(ui.visuals().warn_fg_color, "No results");
             }
@@ -326,12 +338,14 @@ mod tests {
             query: "ab".into(),
             ..Default::default()
         };
-        assert_eq!(find.matches("ab ab"), [0..2, 3..5]);
-        assert_eq!(find.matches("xab"), [1..3]);
+        assert_eq!(find.matches(1, "ab ab"), [0..2, 3..5]);
+        assert_eq!(find.matches(2, "xab"), [1..3]);
+        // Same revision: the cached result is reused.
+        assert_eq!(find.matches(2, "ignored"), [1..3]);
         find.query = "x".into();
-        assert_eq!(find.matches("xab"), [0..1]);
+        assert_eq!(find.matches(2, "xab"), [0..1]);
         find.close();
-        assert!(find.matches("xab").is_empty());
+        assert!(find.matches(3, "xab").is_empty());
     }
 
     #[test]
@@ -342,10 +356,8 @@ mod tests {
             current: Some(3..5),
             ..Default::default()
         };
-        let m = find.matches("ab ab").to_vec();
-        assert_eq!(find.current_index(&m), Some(1));
-        let m = find.matches("ab").to_vec();
-        assert_eq!(find.current_index(&m), None);
+        assert_eq!(find.matches_and_current(1, "ab ab").1, Some(1));
+        assert_eq!(find.matches_and_current(2, "ab").1, None);
     }
 
     #[test]

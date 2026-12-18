@@ -1,12 +1,16 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eframe::egui;
 
 use crate::configuration::{Config, ThemeMode};
 use crate::editor::document::{Document, DocumentId};
 use crate::editor::search::{self as find_engine, StepFrom};
+use crate::editor::selection::Selection;
 use crate::filesystem;
-use crate::highlighting::Language;
+use crate::highlighting::{Highlighter, Highlights, Language, MAX_HIGHLIGHT_BYTES};
+use crate::ui::editor_view::{self, Decorations, EditorFonts, Options, Reveal, ViewState};
+use crate::ui::fonts::{self, EditorFont};
 use crate::ui::search::{FindCommand, FindState};
 use crate::ui::theme;
 
@@ -72,12 +76,15 @@ pub struct TextEditorApp {
     last_title: String,
     font_size: f32,
     find: FindState,
+    highlighter: Highlighter,
 }
 
 struct DocumentState {
     doc: Document,
-    /// Editable surface for egui; synced to rope-backed document on change.
-    editor_text: String,
+    view: ViewState,
+    /// The whole text as one string, for coloring and search, made at most once
+    /// per change to the document.
+    snapshot: Option<(u64, Arc<String>)>,
     /// Text the user chose not to save while quitting. Kept as text, so editing the
     /// document afterwards makes it ask again.
     discarded_text: Option<String>,
@@ -85,10 +92,10 @@ struct DocumentState {
 
 impl DocumentState {
     fn from_doc(doc: Document) -> Self {
-        let editor_text = doc.buffer.text();
         Self {
             doc,
-            editor_text,
+            view: ViewState::default(),
+            snapshot: None,
             discarded_text: None,
         }
     }
@@ -98,97 +105,29 @@ impl DocumentState {
         self.doc.is_dirty() && self.discarded_text.as_ref() != Some(&self.doc.buffer.text())
     }
 
-    fn sync_from_editor(&mut self) {
-        if self.editor_text == self.doc.buffer.text() {
-            return;
+    /// The text as one string, reused until the document changes.
+    fn text(&mut self) -> Arc<String> {
+        let revision = self.doc.revision();
+        match &self.snapshot {
+            Some((r, text)) if *r == revision => text.clone(),
+            _ => {
+                let text = Arc::new(self.doc.buffer.text());
+                self.snapshot = Some((revision, text.clone()));
+                text
+            }
         }
-        let new_text = normalize_to_lf(&self.editor_text);
-        let old_text = self.doc.buffer.text();
-        if new_text == old_text {
-            self.editor_text = old_text;
-            return;
-        }
-
-        let (start, old_mid_end, new_mid_end) = diff_range(&old_text, &new_text);
-        let deleted = old_text[start..old_mid_end].to_string();
-        let inserted = new_text[start..new_mid_end].to_string();
-
-        let selection_before = self.doc.selection;
-        let start_chars = old_text[..start].chars().count();
-        let deleted_chars = deleted.chars().count();
-        let inserted_chars = inserted.chars().count();
-
-        let _ = self
-            .doc
-            .buffer
-            .delete_range(start_chars, start_chars + deleted_chars);
-        if !inserted.is_empty() {
-            self.doc.buffer.insert(start_chars, &inserted);
-        }
-        let new_cursor = start_chars + inserted_chars;
-        self.doc.selection = crate::editor::selection::Selection::collapsed(new_cursor);
-        self.doc.history.push(crate::editor::history::Edit {
-            start: start_chars,
-            deleted,
-            inserted,
-            selection_before,
-            selection_after: self.doc.selection,
-        });
-
-        self.editor_text = new_text;
     }
 
-    fn sync_editor_from_doc(&mut self) {
-        self.editor_text = self.doc.buffer.text();
+    /// Selects a byte range of the text, as find reports matches.
+    fn select_bytes(&mut self, range: std::ops::Range<usize>) {
+        let rope = self.doc.buffer.rope();
+        let end = range.end.min(rope.len_bytes());
+        let start = range.start.min(end);
+        self.doc.selection = Selection {
+            anchor: rope.byte_to_char(start),
+            cursor: rope.byte_to_char(end),
+        };
     }
-}
-
-fn normalize_to_lf(text: &str) -> String {
-    if !text.contains('\r') {
-        return text.to_string();
-    }
-    text.replace("\r\n", "\n").replace('\r', "\n")
-}
-
-/// Returns (prefix_bytes, old_mid_end_bytes, new_mid_end_bytes).
-fn diff_range(old: &str, new: &str) -> (usize, usize, usize) {
-    let old_bytes = old.as_bytes();
-    let new_bytes = new.as_bytes();
-    let mut prefix = 0usize;
-    let max_prefix = old_bytes.len().min(new_bytes.len());
-    while prefix < max_prefix && old_bytes[prefix] == new_bytes[prefix] {
-        prefix += 1;
-    }
-    while prefix > 0 && (!old.is_char_boundary(prefix) || !new.is_char_boundary(prefix)) {
-        prefix -= 1;
-    }
-
-    let mut old_suffix = old_bytes.len();
-    let mut new_suffix = new_bytes.len();
-    while old_suffix > prefix
-        && new_suffix > prefix
-        && old_bytes[old_suffix - 1] == new_bytes[new_suffix - 1]
-    {
-        old_suffix -= 1;
-        new_suffix -= 1;
-    }
-    while old_suffix < old_bytes.len() && !old.is_char_boundary(old_suffix) {
-        old_suffix = (old_suffix + 1).min(old_bytes.len());
-    }
-    while new_suffix < new_bytes.len() && !new.is_char_boundary(new_suffix) {
-        new_suffix = (new_suffix + 1).min(new_bytes.len());
-    }
-    let old_end = if old.is_char_boundary(old_suffix) {
-        old_suffix
-    } else {
-        old.len()
-    };
-    let new_end = if new.is_char_boundary(new_suffix) {
-        new_suffix
-    } else {
-        new.len()
-    };
-    (prefix, old_end.max(prefix), new_end.max(prefix))
 }
 
 /// The tab to ask about next while quitting: the active one first, then left to right.
@@ -199,100 +138,16 @@ fn next_unsaved(docs: &[DocumentState], active: usize) -> Option<usize> {
     docs.iter().position(DocumentState::blocks_quit)
 }
 
-/// Numbers each line at the position where the editor drew it. A wrapped line takes
-/// several rows and gets one number, on its first row.
-fn paint_line_numbers(
-    ui: &egui::Ui,
-    gutter: egui::Rect,
-    output: &egui::text_edit::TextEditOutput,
-    font_size: f32,
-) {
-    let visuals = ui.visuals();
-    let visible = ui.clip_rect().y_range();
-    let mut line = 1usize;
-    let mut starts_line = true;
-    for row in &output.galley.rows {
-        let y = row.rect.y_range();
-        let top = output.galley_pos.y + y.min;
-        if top > visible.max {
-            break;
-        }
-        if starts_line && output.galley_pos.y + y.max >= visible.min {
-            ui.painter().text(
-                egui::pos2(gutter.right() - 4.0, top),
-                egui::Align2::RIGHT_TOP,
-                line,
-                egui::FontId::monospace(font_size),
-                visuals.weak_text_color(),
-            );
-        }
-        starts_line = row.ends_with_newline;
-        line += usize::from(row.ends_with_newline);
-    }
-    ui.painter().vline(
-        gutter.right() + ui.spacing().item_spacing.x / 2.0,
-        output.response.rect.y_range(),
-        visuals.widgets.noninteractive.bg_stroke,
-    );
-}
-
 fn editor_id(doc: DocumentId) -> egui::Id {
     egui::Id::new(("editor", doc.0))
 }
 
-fn char_to_byte(text: &str, char_index: usize) -> usize {
-    text.char_indices()
-        .nth(char_index)
-        .map_or(text.len(), |(byte, _)| byte)
-}
-
-fn byte_to_char(text: &str, byte_index: usize) -> usize {
-    text[..byte_index].chars().count()
-}
-
-/// Lays out the editor text, painting a background behind each search match.
-fn layout_with_matches(
-    ui: &egui::Ui,
-    text: &str,
-    wrap_width: f32,
-    font_size: f32,
-    matches: &[std::ops::Range<usize>],
-    current: Option<usize>,
-) -> std::sync::Arc<egui::Galley> {
-    let font_id = egui::FontId::monospace(font_size);
-    let color = ui.visuals().text_color();
-    let plain = egui::TextFormat::simple(font_id.clone(), color);
-    let (other_bg, current_bg) = if ui.visuals().dark_mode {
-        (
-            egui::Color32::from_rgba_unmultiplied(220, 170, 0, 70),
-            egui::Color32::from_rgba_unmultiplied(255, 140, 0, 170),
-        )
-    } else {
-        (
-            egui::Color32::from_rgba_unmultiplied(255, 210, 0, 110),
-            egui::Color32::from_rgba_unmultiplied(255, 140, 0, 190),
-        )
-    };
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = wrap_width;
-    let mut last = 0;
-    for (i, m) in matches.iter().enumerate() {
-        // Empty matches have nothing to paint behind.
-        if m.is_empty() || m.start < last {
-            continue;
-        }
-        job.append(&text[last..m.start], 0.0, plain.clone());
-        let mut format = plain.clone();
-        format.background = if Some(i) == current {
-            current_bg
-        } else {
-            other_bg
-        };
-        job.append(&text[m.clone()], 0.0, format);
-        last = m.end;
-    }
-    job.append(&text[last..], 0.0, plain);
-    ui.fonts(|f| f.layout_job(job))
+/// The file name for status messages. The status bar already shows the full path.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn is_same_file(a: &Path, b: &Path) -> bool {
@@ -309,6 +164,7 @@ impl TextEditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
         let config = Config::load();
         theme::apply(&cc.egui_ctx, config.theme);
+        fonts::install(&cc.egui_ctx);
         let font_size = config.font_size.clamp(10.0, 48.0);
 
         let mut app = Self {
@@ -323,6 +179,7 @@ impl TextEditorApp {
             last_title: String::new(),
             font_size,
             find: FindState::default(),
+            highlighter: Highlighter::default(),
         };
 
         if let Some(path) = initial_path {
@@ -374,7 +231,7 @@ impl TextEditorApp {
         if loaded.lossy_utf8 {
             self.status = "Opened with UTF-8 replacement (file was not valid UTF-8)".to_owned();
         } else {
-            self.status = format!("Opened {}", path.display());
+            self.status = format!("Opened {}", file_name(&path));
         }
         let mut doc = Document::from_text(self.alloc_id(), loaded.text, Some(loaded.path.clone()));
         doc.line_ending = loaded.line_ending;
@@ -457,7 +314,6 @@ impl TextEditorApp {
 
     fn save_active_to(&mut self, path: PathBuf) -> bool {
         let state = &mut self.docs[self.active];
-        state.sync_from_editor();
         // The signature describes the file this document came from, so it says nothing
         // about a different file chosen in Save As.
         let same_file = state
@@ -477,7 +333,7 @@ impl TextEditorApp {
                 state.doc.mark_saved();
                 self.config.remember_recent(&result.path);
                 let _ = self.config.save();
-                self.status = format!("Saved {}", result.path.display());
+                self.status = format!("Saved {}", file_name(&result.path));
                 true
             }
             Err(e) => {
@@ -656,12 +512,12 @@ impl TextEditorApp {
                 ui.menu_button("Edit", |ui| {
                     if ui.button(format!("Undo\t{MOD}+Z")).clicked() {
                         self.active_doc_mut().doc.undo();
-                        self.active_doc_mut().sync_editor_from_doc();
+                        self.active_doc_mut().view.reveal = Some(Reveal::Nearest);
                         ui.close_menu();
                     }
                     if ui.button(format!("Redo\t{MOD}+{REDO_KEYS}")).clicked() {
                         self.active_doc_mut().doc.redo();
-                        self.active_doc_mut().sync_editor_from_doc();
+                        self.active_doc_mut().view.reveal = Some(Reveal::Nearest);
                         ui.close_menu();
                     }
                     ui.separator();
@@ -709,6 +565,38 @@ impl TextEditorApp {
                     let mut line_nums = self.config.show_line_numbers;
                     if ui.checkbox(&mut line_nums, "Line numbers").changed() {
                         self.config.show_line_numbers = line_nums;
+                        let _ = self.config.save();
+                    }
+                    ui.menu_button("Font", |ui| {
+                        let groups = [
+                            ("For writing", EditorFont::WRITING.as_slice()),
+                            ("For code", EditorFont::CODE.as_slice()),
+                        ];
+                        for (i, (heading, fonts)) in groups.into_iter().enumerate() {
+                            if i > 0 {
+                                ui.separator();
+                            }
+                            ui.weak(heading);
+                            for &font in fonts {
+                                if ui
+                                    .selectable_label(self.config.editor_font == font, font.label())
+                                    .on_hover_text(font.description())
+                                    .clicked()
+                                {
+                                    self.config.editor_font = font;
+                                    let _ = self.config.save();
+                                    ui.close_menu();
+                                }
+                            }
+                        }
+                    });
+                    let mut colors = self.config.syntax_highlighting;
+                    if ui
+                        .checkbox(&mut colors, "Syntax colors")
+                        .on_hover_text("Color HTML, CSS and JavaScript files")
+                        .changed()
+                    {
+                        self.config.syntax_highlighting = colors;
                         let _ = self.config.save();
                     }
                 });
@@ -767,15 +655,8 @@ impl TextEditorApp {
 
     /// The editor selection, if it is not empty.
     fn selected_text(&self) -> Option<String> {
-        let state = self.active_doc();
-        let sel = state.doc.selection;
-        if sel.is_empty() {
-            return None;
-        }
-        let text = &state.editor_text;
-        let start = char_to_byte(text, sel.start());
-        let end = char_to_byte(text, sel.end());
-        Some(text[start..end].to_owned())
+        let sel = self.active_doc().doc.selection;
+        (!sel.is_empty()).then(|| self.active_doc().doc.buffer.slice(sel.start(), sel.end()))
     }
 
     fn open_find(&mut self, replace: bool) {
@@ -810,7 +691,6 @@ impl TextEditorApp {
             return;
         }
         let state = &mut self.docs[self.active];
-        let text = state.editor_text.clone();
         let query = match self.find.query() {
             Some(Ok(q)) => q.clone(),
             // Nothing to search for, or the bar already shows why.
@@ -819,12 +699,14 @@ impl TextEditorApp {
                 return;
             }
         };
-
+        let text = state.text();
+        let key = state.doc.revision();
+        let rope = state.doc.buffer.rope();
         let sel = state.doc.selection;
-        let sel_start = char_to_byte(&text, sel.start());
-        let sel_end = char_to_byte(&text, sel.end());
-        let matches = self.find.matches(&text).to_vec();
-        let current = self.find.current_index(&matches);
+        let sel_start = rope.char_to_byte(sel.start());
+        let sel_end = rope.char_to_byte(sel.end());
+        let (matches, current) = self.find.matches_and_current(key, &text);
+        let matches = matches.to_vec();
 
         let (from, forward) = match command {
             // Typing in the field: stay on a match at the cursor rather than skip it.
@@ -835,7 +717,7 @@ impl TextEditorApp {
                 },
                 true,
             ),
-            FindCommand::Next => (
+            FindCommand::Next | FindCommand::Previous => (
                 current.map_or(
                     StepFrom::Selection {
                         start: sel_start,
@@ -843,17 +725,7 @@ impl TextEditorApp {
                     },
                     StepFrom::Match,
                 ),
-                true,
-            ),
-            FindCommand::Previous => (
-                current.map_or(
-                    StepFrom::Selection {
-                        start: sel_start,
-                        end: sel_end,
-                    },
-                    StepFrom::Match,
-                ),
-                false,
+                command == FindCommand::Next,
             ),
             FindCommand::ReplaceOne => {
                 // The first press only selects a match, so nothing is replaced unseen.
@@ -867,31 +739,26 @@ impl TextEditorApp {
                 else {
                     return;
                 };
-                let start = byte_to_char(&text, m.start);
-                let end = start + text[m.clone()].chars().count();
-                state.doc.selection = crate::editor::selection::Selection {
-                    anchor: start,
-                    cursor: end,
-                };
-                if !(m.is_empty() && replacement.is_empty()) {
+                // An empty match replaced by nothing leaves the text as it was; step
+                // past it so the same spot is not found again.
+                let stuck = m.is_empty() && replacement.is_empty();
+                if !stuck {
+                    state.select_bytes(m.clone());
                     state.doc.insert_text(&replacement);
-                    state.sync_editor_from_doc();
                 }
                 let after = m.start + replacement.len();
-                // An empty match replaced by nothing leaves the text as it was; step past
-                // it so the same spot is not found again.
-                let stuck = m.is_empty() && replacement.is_empty();
-                let new_text = state.editor_text.clone();
-                let matches = self.find.matches(&new_text).to_vec();
+                let text = state.text();
+                let matches = self.find.matches(state.doc.revision(), &text);
                 // Continue after the replacement, so a replacement that contains the
                 // search text is not matched again. Wrap to the top at the end.
                 let next = matches
                     .iter()
                     .position(|n| n.start > after || (n.start == after && !stuck))
                     .or((!matches.is_empty()).then_some(0));
+                let none_left = matches.is_empty();
                 self.find.current = next.map(|i| matches[i].clone());
                 self.find.reveal = true;
-                self.status = if matches.is_empty() {
+                self.status = if none_left {
                     "Replaced the last match".to_owned()
                 } else {
                     "Replaced 1 match".to_owned()
@@ -904,11 +771,9 @@ impl TextEditorApp {
                     self.status = "No matches to replace".to_owned();
                     return;
                 }
-                if new_text != text {
-                    state.editor_text = new_text;
-                    // One edit, so a single Undo brings everything back.
-                    state.sync_from_editor();
-                }
+                // One edit, so a single Undo brings everything back.
+                state.doc.replace_all_text(&new_text);
+                state.view.reveal = Some(Reveal::Nearest);
                 self.find.current = None;
                 self.status = format!(
                     "Replaced {count} {}",
@@ -978,11 +843,13 @@ impl TextEditorApp {
         if !self.find.open {
             return;
         }
-        let text = self.docs[self.active].editor_text.clone();
+        let state = &mut self.docs[self.active];
+        let text = state.text();
+        let key = state.doc.revision();
         let mut command = None;
         egui::TopBottomPanel::top("find").show(ctx, |ui| {
             ui.add_space(2.0);
-            command = self.find.ui(ui, &text, REPLACE_KEYS);
+            command = self.find.ui(ui, key, &text, REPLACE_KEYS);
             ui.add_space(2.0);
         });
         match command {
@@ -990,6 +857,11 @@ impl TextEditorApp {
             Some(command) => self.run_find(command),
             None => {}
         }
+    }
+
+    fn editor_fonts(&self) -> EditorFonts {
+        let (regular, bold) = self.config.editor_font.ids(self.font_size);
+        EditorFonts { regular, bold }
     }
 
     fn ui_tabs(&mut self, ctx: &egui::Context) {
@@ -1049,138 +921,70 @@ impl TextEditorApp {
                 ui.separator();
                 ui.label(format!("{:.0}%", (self.font_size / 15.0) * 100.0));
                 ui.separator();
-                ui.label(status);
+                // Both are cut off with "…" when they do not fit, so neither draws over
+                // the other. Hovering shows the full text.
+                ui.scope(|ui| {
+                    ui.set_max_width((ui.available_width() / 2.0).max(0.0));
+                    ui.add(egui::Label::new(status).truncate());
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(path_display);
+                    ui.add(egui::Label::new(path_display).truncate());
                 });
             });
         });
     }
 
     fn ui_editor(&mut self, ctx: &egui::Context) {
-        let font_size = self.font_size;
-        let word_wrap = self.config.word_wrap;
-        let show_line_numbers = self.config.show_line_numbers;
+        let options = Options {
+            fonts: self.editor_fonts(),
+            word_wrap: self.config.word_wrap,
+            line_numbers: self.config.show_line_numbers,
+        };
+        let highlight = self.config.syntax_highlighting;
+        let state = &mut self.docs[self.active];
+        let language = state
+            .doc
+            .path
+            .as_deref()
+            .map_or(Language::PlainText, Language::from_path);
 
+        // Select the match find moved to, and bring it into view.
+        if std::mem::take(&mut self.find.reveal) {
+            if let Some(m) = self.find.current.clone() {
+                state.select_bytes(m);
+                state.view.reveal = Some(Reveal::Center);
+            }
+        }
+
+        let id = editor_id(state.doc.id);
         let find = &mut self.find;
-        let docs = &mut self.docs;
-        let active = self.active;
+        let highlighter = &mut self.highlighter;
         egui::CentralPanel::default().show(ctx, |ui| {
-            let state = &mut docs[active];
-            let id = editor_id(state.doc.id);
+            // Keys first, so the colors and matches below describe the new text
+            // and the frame is drawn once, not again to catch up.
+            editor_view::handle_input(ui, id, &mut state.doc, &mut state.view, &options);
 
-            // Select the match being revealed, so the editor shows it as the selection
-            // once it has focus again.
-            let reveal = std::mem::take(&mut find.reveal)
-                .then(|| find.current.clone())
-                .flatten()
-                .filter(|m| m.end <= state.editor_text.len())
-                .map(|m| {
-                    let start = byte_to_char(&state.editor_text, m.start);
-                    let end = start + state.editor_text[m].chars().count();
-                    let mut edit_state =
-                        egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
-                    edit_state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(start),
-                            egui::text::CCursor::new(end),
-                        )));
-                    edit_state.store(ui.ctx(), id);
-                    state.doc.selection = crate::editor::selection::Selection {
-                        anchor: start,
-                        cursor: end,
-                    };
-                    (start, end)
-                });
-
-            egui::ScrollArea::both()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
-                        if find.open {
-                            // The text may differ from last frame's if the user just typed;
-                            // matches() recomputes in that case.
-                            let matches = find.matches(text).to_vec();
-                            let current = find.current_index(&matches);
-                            return layout_with_matches(
-                                ui, text, wrap_width, font_size, &matches, current,
-                            );
-                        }
-                        let job = egui::text::LayoutJob::simple(
-                            text.to_owned(),
-                            egui::FontId::monospace(font_size),
-                            ui.visuals().text_color(),
-                            wrap_width,
-                        );
-                        ui.fonts(|f| f.layout_job(job))
-                    };
-
-                    let available = ui.available_size();
-                    let min_height = available.y.max(200.0);
-                    let text_edit_width = if word_wrap {
-                        available.x.max(200.0)
-                    } else {
-                        available.x.max(800.0)
-                    };
-
-                    ui.horizontal_top(|ui| {
-                        // Reserve the gutter now; it is painted after the editor is laid out.
-                        let gutter = show_line_numbers.then(|| {
-                            let digits = state.doc.buffer.len_lines().to_string().len().max(4);
-                            let font = egui::FontId::monospace(font_size);
-                            let digit_width = ui.fonts(|f| f.glyph_width(&font, '0'));
-                            let width = digit_width * digits as f32 + 8.0;
-                            ui.allocate_exact_size(
-                                egui::vec2(width, min_height),
-                                egui::Sense::hover(),
-                            )
-                            .0
-                        });
-
-                        let editor_width = if show_line_numbers {
-                            (ui.available_width()).max(120.0)
-                        } else {
-                            text_edit_width
-                        };
-                        let editor_size = egui::vec2(editor_width, min_height);
-
-                        let output = egui::TextEdit::multiline(&mut state.editor_text)
-                            .id(id)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(editor_size.x)
-                            .min_size(editor_size)
-                            .lock_focus(true)
-                            .code_editor()
-                            .layouter(&mut layouter)
-                            .show(ui);
-
-                        if let Some(gutter) = gutter {
-                            paint_line_numbers(ui, gutter, &output, font_size);
-                        }
-
-                        if let Some((start, end)) = reveal {
-                            let galley = &output.galley;
-                            let offset = output.galley_pos.to_vec2();
-                            let rect = galley
-                                .pos_from_ccursor(egui::text::CCursor::new(start))
-                                .union(galley.pos_from_ccursor(egui::text::CCursor::new(end)))
-                                .translate(offset);
-                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                        }
-
-                        if output.response.changed() {
-                            state.sync_from_editor();
-                        }
-
-                        if let Some(range) = output.cursor_range {
-                            state.doc.selection = crate::editor::selection::Selection {
-                                cursor: range.primary.ccursor.index,
-                                anchor: range.secondary.ccursor.index,
-                            };
-                        }
-                    });
-                });
+            // Coloring and search need the text as one string; skip making it when
+            // neither is in use.
+            let revision = state.doc.revision();
+            let colors = highlight && state.doc.buffer.rope().len_bytes() <= MAX_HIGHLIGHT_BYTES;
+            let text = (colors || find.open).then(|| state.text());
+            let empty = Highlights::default();
+            let highlights = match (&text, colors) {
+                (Some(text), true) => highlighter.highlights(revision, language, text),
+                _ => &empty,
+            };
+            let (matches, current) = match &text {
+                Some(text) if find.open => find.matches_and_current(revision, text),
+                _ => (&[][..], None),
+            };
+            let deco = Decorations {
+                revision,
+                highlights,
+                matches,
+                current,
+            };
+            editor_view::show(ui, id, &mut state.doc, &mut state.view, &options, &deco);
         });
     }
 

@@ -2,6 +2,8 @@
 
 A small, native, privacy-focused text editor written in Rust with [egui](https://github.com/emilk/egui).
 
+![Caliber in dark mode showing a web page with colored HTML, CSS and JavaScript in the Source Sans 3 font](docs/screenshot.png)
+
 ## Install
 
 Copy one line and paste it into a terminal. It downloads the latest release and installs it. No administrator rights are needed, and running it again updates Caliber.
@@ -83,6 +85,8 @@ Requires an X11 or Wayland desktop with OpenGL. File dialogs use the XDG desktop
 - Plain-text editing with word wrap, undo/redo (Ctrl+Z / Ctrl+Y), and copy/paste
 - Find and replace with match highlighting, match case, whole word, and regular expressions (`$1` / `${name}` groups and `\n` / `\t` in regex replacements); Replace All is a single undo step
 - New / Open / Save / Save As with native file dialogs
+- Syntax colors for HTML, CSS and JavaScript (including `<script>` and `<style>` blocks), with bold keywords and tags; web links are underlined in every file. Turn colors off in View > Syntax colors
+- Six free built-in fonts (View > Font): Source Sans 3, Source Serif 4 and Atkinson Hyperlegible for writing; JetBrains Mono, Fira Code and Source Code Pro for code. All are under the SIL Open Font License; see [assets/fonts](assets/fonts)
 - Tabbed documents
 - Unsaved-changes prompts when closing/switching/quitting
 - Line/column, character/line counts, EOL, and modified-state indicator

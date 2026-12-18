@@ -38,6 +38,16 @@ impl History {
         self.redo.clear();
     }
 
+    /// The latest edit, for merging a new keystroke into it. None after an undo,
+    /// so a merge never rewrites history the user can still redo.
+    pub fn last_mergeable(&mut self) -> Option<&mut Edit> {
+        if self.redo.is_empty() {
+            self.undo.last_mut()
+        } else {
+            None
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

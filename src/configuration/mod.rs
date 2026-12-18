@@ -3,13 +3,17 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ui::fonts::EditorFont;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub theme: ThemeMode,
     pub font_size: f32,
+    pub editor_font: EditorFont,
     pub word_wrap: bool,
     pub show_line_numbers: bool,
+    pub syntax_highlighting: bool,
     pub tab_size: u8,
     pub privacy_mode: bool,
     pub recent_files: Vec<String>,
@@ -21,8 +25,10 @@ impl Default for Config {
         Self {
             theme: ThemeMode::System,
             font_size: 15.0,
+            editor_font: EditorFont::default(),
             word_wrap: true,
             show_line_numbers: true,
+            syntax_highlighting: true,
             tab_size: 4,
             privacy_mode: false,
             recent_files: Vec::new(),
